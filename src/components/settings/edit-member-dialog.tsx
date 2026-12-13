@@ -33,6 +33,8 @@ export interface EditableMember {
   user_id: string;
   email: string | null;
   full_name: string;
+  /** The member's personal WhatsApp number, when one is on file. */
+  phone?: string | null;
 }
 
 interface EditMemberDialogProps {
@@ -51,6 +53,7 @@ export function EditMemberDialog({
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [phone, setPhone] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   // Seed the form from the member whenever the dialog opens.
@@ -58,6 +61,7 @@ export function EditMemberDialog({
     if (!member) return;
     setEmail(member.email ?? '');
     setPassword('');
+    setPhone(member.phone ?? '');
   }, [member]);
 
   async function handleSave() {
@@ -83,6 +87,8 @@ export function EditMemberDialog({
             email: trimmedEmail,
             // An empty password means "leave it as is".
             password: password || undefined,
+            // The personal WhatsApp number — where the leads land.
+            phone: phone.trim(),
           }),
         }
       );
@@ -161,6 +167,25 @@ export function EditMemberDialog({
               className="bg-muted border-border text-foreground placeholder:text-muted-foreground"
             />
             <p className="text-muted-foreground text-xs">{t('passwordHint')}</p>
+          </div>
+
+          <div className="space-y-2">
+            <Label
+              className="text-muted-foreground"
+              htmlFor="edit-member-phone"
+            >
+              {t('phoneLabel')}
+            </Label>
+            <Input
+              id="edit-member-phone"
+              type="tel"
+              autoComplete="off"
+              placeholder="+504 8953-3833"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              className="bg-muted border-border text-foreground placeholder:text-muted-foreground"
+            />
+            <p className="text-muted-foreground text-xs">{t('phoneHint')}</p>
           </div>
         </div>
 

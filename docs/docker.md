@@ -59,10 +59,11 @@ docker run -d --env-file .env.local -e PORT=3000 -p 3000:3000 wacrm
   container — apply them with the Supabase CLI as described in the
   README.
 - Nothing inside the container is scheduled. If you use automation
-  Wait steps, flows, or the inbox auto-archive sweep, point an
-  external scheduler at `GET /api/automations/cron`,
-  `GET /api/flows/cron` and `GET /api/inbox/cron` on this deployment,
+  Wait steps, flows, the inbox auto-archive sweep, or the WhatsApp lead
+  alerts, point an external scheduler at `GET /api/automations/cron`,
+  `GET /api/flows/cron`, `GET /api/inbox/cron` and
+  `GET /api/agent-alerts/cron` on this deployment,
   sending the shared secret in the `x-cron-secret` header
   (`AUTOMATION_CRON_SECRET`, see `.env.local.example`). All of them
   return 503 until that variable is set. A 5-15 minute interval is
-  enough for all three.
+  enough for all four.

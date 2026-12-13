@@ -27,6 +27,11 @@ const ALLOWED_MIME = new Set([
 // just want to stop obvious typos before making a network call.
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+// A WhatsApp number in international form: an optional +, then 8-20
+// digits with the usual spacing. Looser than the E.164 check the
+// server does — that one normalises, this one just stops typos.
+const PHONE_RE = /^\+?[\d\s().-]{8,20}$/;
+
 export function ProfileForm() {
   const t = useTranslations('Settings.profile');
   const { user, profile, refreshProfile } = useAuth();
@@ -35,6 +40,7 @@ export function ProfileForm() {
 
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
   const [pendingAvatar, setPendingAvatar] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [removeAvatar, setRemoveAvatar] = useState(false);
@@ -46,6 +52,7 @@ export function ProfileForm() {
     if (!profile) return;
     setFullName(profile.full_name ?? '');
     setEmail(profile.email ?? '');
+    setPhone(profile.phone ?? '');
   }, [profile]);
 
   // Cleanup object URLs to avoid leaks.
@@ -107,6 +114,13 @@ export function ProfileForm() {
       toast.error(t('invalidEmail'));
       return;
     }
+    // The personal WhatsApp number — where the leads land. Optional,
+    // but a malformed one would silently never receive an alert.
+    const trimmedPhone = phone.trim();
+    if (trimmedPhone && !PHONE_RE.test(trimmedPhone)) {
+      toast.error(t('invalidPhone'));
+      return;
+    }
 
     setSaving(true);
     try {
@@ -140,6 +154,7 @@ export function ProfileForm() {
         .update({
           full_name: trimmedName,
           avatar_url: nextAvatarUrl,
+          phone: trimmedPhone || null,
         })
         .eq('user_id', user.id);
       if (updateError) {
@@ -294,6 +309,25 @@ export function ProfileForm() {
                   </span>
                 </p>
               )}
+            </div>
+
+            {/* Personal WhatsApp number — where the team receives the
+                leads they are handed. */}
+            <div className="space-y-2">
+              <Label htmlFor="profile-phone" className="text-foreground">
+                {t('whatsappPhone')}
+              </Label>
+              <Input
+                id="profile-phone"
+                type="tel"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="+54 9 11 1234-5678"
+                disabled={saving}
+              />
+              <p className="text-muted-foreground text-xs">
+                {t('whatsappPhoneHint')}
+              </p>
             </div>
 
             {/* Read-only block */}

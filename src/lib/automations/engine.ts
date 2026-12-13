@@ -43,6 +43,7 @@ import { generateReply } from '@/lib/ai/generate';
 import { buildConversationContext } from '@/lib/ai/context';
 import { evaluateLlmCondition } from './llm-condition';
 import { renderReference, resolveReferencePath } from './render-reference';
+import { notifyAgentOfLead } from '@/lib/whatsapp/agent-alert';
 
 // ------------------------------------------------------------
 // Public API
@@ -183,6 +184,9 @@ export async function resumePendingExecution(pending: {
   branch: 'yes' | 'no' | null;
   next_step_position: number;
   context: AutomationContext;
+  /** Conversations the suspended run had assigned. Restored so the
+   *  owner guard still exempts them after the wait. */
+  assigned_conversation_ids?: string[] | null;
 }): Promise<void> {
   const db = supabaseAdmin();
   const { data: automation, error } = await db
@@ -212,7 +216,9 @@ export async function resumePendingExecution(pending: {
       logId: pending.log_id,
       triggerEvent: 'resumed_wait',
       messagesSent: 0,
-      assignedInRun: new Set(),
+      // The run's assignments survive the suspension — otherwise every
+      // message queued after a wait is skipped as "owned by an agent".
+      assignedInRun: new Set(pending.assigned_conversation_ids ?? []),
     });
     await markPending(pending.id, 'done');
   } catch (err) {
@@ -372,6 +378,11 @@ async function executeStepsFrom(args: ExecuteArgs): Promise<number> {
         branch: args.branch,
         next_step_position: step.position + 1,
         context: args.context,
+        // The conversations this run assigned. The owner guard exempts
+        // them ("assign, then talk to the customer" is legitimate), so
+        // they have to survive the suspension — otherwise a message
+        // queued after a wait is skipped as "owned by an agent".
+        assigned_conversation_ids: [...(args.assignedInRun ?? [])],
         run_at: new Date(Date.now() + ms).toISOString(),
         status: 'pending',
       });
@@ -626,12 +637,45 @@ async function runStep(
       // Auto mode = round-robin. A legacy config with no mode and no
       // agent is the same shape the builder renders as round-robin.
       const isAuto = cfg.mode === 'round_robin' || (!cfg.mode && !cfg.agent_id);
+      const accountId = args.automation.account_id;
+
+      // Who owns the conversation right now? Needed to not steal a
+      // thread from a teammate, and to exclude them from the pool
+      // when a lead is handed over a second time.
+      const { data: ownedRows } = await db
+        .from('conversations')
+        .select('id, assigned_agent_id')
+        .eq('account_id', accountId)
+        .eq('contact_id', args.contactId);
+      const currentOwners = [
+        ...new Set(
+          (ownedRows ?? [])
+            .map(
+              (r) =>
+                (r as { assigned_agent_id: string | null }).assigned_agent_id
+            )
+            .filter((v): v is string => !!v)
+        ),
+      ];
+
+      // When the account hands leads over WhatsApp, a teammate without
+      // a personal number would never hear about the conversation.
+      const { data: account } = await db
+        .from('accounts')
+        .select('agent_alert_template')
+        .eq('id', accountId)
+        .maybeSingle();
+      const alertsOverWhatsapp = !!account?.agent_alert_template;
+
       let agentId = cfg.agent_id;
       let agentLabel = agentId ?? '';
       let agentName = '';
       if (isAuto) {
-        const picked = await pickAutoAssignAgent(args.automation.account_id, {
+        const picked = await pickAutoAssignAgent(accountId, {
           participantIds: cfg.participant_ids,
+          // Handing a lead over again must reach a *different* teammate.
+          excludeUserIds: cfg.reassign_if_owned ? currentOwners : undefined,
+          requirePhone: alertsOverWhatsapp,
         });
         if (!picked) return 'no agent available to assign';
         agentId = picked.user_id;
@@ -644,17 +688,18 @@ async function runStep(
       const query = db
         .from('conversations')
         .update({ assigned_agent_id: agentId })
-        .eq('account_id', args.automation.account_id)
+        .eq('account_id', accountId)
         .eq('contact_id', args.contactId);
       if (isAuto) {
         // Round-robin must not steal a conversation a human already owns —
         // otherwise a "new message" trigger would yank every thread to a
         // different agent on each inbound message. The `is null` filter
         // makes the check atomic: the update only lands on conversations
-        // that are still unassigned.
-        const { data, error } = await query
-          .is('assigned_agent_id', null)
-          .select('id');
+        // that are still unassigned. `reassign_if_owned` opts out of that
+        // guard — it exists for the "hand the lead over again" path.
+        const { data, error } = cfg.reassign_if_owned
+          ? await query.select('id')
+          : await query.is('assigned_agent_id', null).select('id');
         if (error) throw new Error(error.message);
         if (!data || data.length === 0) return 'conversation already assigned';
         // Remember what this run assigned so a later step in the SAME
@@ -663,12 +708,14 @@ async function runStep(
           const id = (row as { id?: string }).id;
           if (id) args.assignedInRun?.add(id);
         }
+        // Hand the lead to the teammate on their personal WhatsApp.
+        const alerted = await sendLeadAlert(args, agentId, agentName);
         // The assignment landed — introduce the new owner. Only now: the
         // message would be a lie if nobody actually took the thread.
         const greeted = await sendAssignIntro(cfg, args, agentId, agentName);
         // Say in the log whether the greeting went out, otherwise the
         // step looks identical to a run that never sent anything.
-        return `assigned to ${agentLabel}${greeted ? '; greeting sent' : ''}`;
+        return `assigned to ${agentLabel}${greeted ? '; greeting sent' : ''}${alerted ? '; lead alerted on WhatsApp' : ''}`;
       }
       // Specific-agent mode: "always assign", so the update lands on
       // every conversation of the contact — including ones this agent
@@ -678,7 +725,7 @@ async function runStep(
       const { data: before } = await db
         .from('conversations')
         .select('id')
-        .eq('account_id', args.automation.account_id)
+        .eq('account_id', accountId)
         .eq('contact_id', args.contactId)
         .eq('assigned_agent_id', agentId);
       const alreadyOwned = new Set((before ?? []).map((r) => r.id));
@@ -686,13 +733,25 @@ async function runStep(
       const { data: after } = await db
         .from('conversations')
         .select('id')
-        .eq('account_id', args.automation.account_id)
+        .eq('account_id', accountId)
         .eq('contact_id', args.contactId);
       for (const row of after ?? []) {
         const id = (row as { id?: string }).id;
         if (id && !alreadyOwned.has(id)) args.assignedInRun?.add(id);
       }
-      return `assigned to ${agentLabel}`;
+      // The greeting names the agent, so we need their profile name.
+      if (!agentName) {
+        const { data: profile } = await db
+          .from('profiles')
+          .select('full_name')
+          .eq('account_id', accountId)
+          .eq('user_id', agentId)
+          .maybeSingle();
+        agentName = profile?.full_name ?? '';
+      }
+      const alerted = await sendLeadAlert(args, agentId, agentName);
+      const greeted = await sendAssignIntro(cfg, args, agentId, agentName);
+      return `assigned to ${agentLabel}${greeted ? '; greeting sent' : ''}${alerted ? '; lead alerted on WhatsApp' : ''}`;
     }
 
     case 'update_contact_field': {
@@ -1201,7 +1260,7 @@ async function isOwnedByHuman(
 }
 
 /**
- * Send the round-robin "I am your agent now" greeting.
+ * Send the "I am your agent now" greeting.
  *
  * Runs right after the assignment lands so the customer hears it from
  * the agent who actually got the thread. The message is attributed to
@@ -1240,6 +1299,59 @@ async function sendAssignIntro(
   });
   args.messagesSent++;
   return true;
+}
+
+/**
+ * Hand the lead to a teammate on their personal WhatsApp.
+ *
+ * The sales team answers from their own phone, not from the CRM
+ * inbox. This tells the teammate they got a customer and gives them
+ * the number to write to — otherwise the conversation just sits in
+ * the inbox until it rots.
+ *
+ * No-op when the account hasn't configured an alert template.
+ * Returns true when an alert actually went out.
+ */
+async function sendLeadAlert(
+  args: ExecuteArgs,
+  agentId: string,
+  agentName: string
+): Promise<boolean> {
+  const accountId = args.automation.account_id;
+  const db = supabaseAdmin();
+
+  const { data: account } = await db
+    .from('accounts')
+    .select('agent_alert_template')
+    .eq('id', accountId)
+    .maybeSingle();
+  if (!account?.agent_alert_template) return false;
+
+  if (!args.contactId) return false;
+  const { data: contact } = await db
+    .from('contacts')
+    .select('id, name, phone')
+    .eq('id', args.contactId)
+    .eq('account_id', accountId)
+    .maybeSingle();
+  if (!contact?.phone) return false;
+
+  let conversationId: string;
+  try {
+    conversationId = await resolveConversationId(args);
+  } catch {
+    return false; // no conversation to attach the lead to
+  }
+
+  const sent = await notifyAgentOfLead({
+    accountId,
+    agentId,
+    conversationId,
+    contactId: contact.id as string,
+    customerName: (contact.name as string | null) ?? null,
+    customerPhone: contact.phone as string,
+  });
+  return !!sent;
 }
 
 /**

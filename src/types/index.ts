@@ -17,6 +17,14 @@ export interface Profile {
   email: string;
   avatar_url?: string;
   /**
+   * The member's personal WhatsApp number.
+   *
+   * Where the leads land: the team answers customers from their own
+   * phone, not from the CRM inbox, so the platform sends the lead
+   * here instead of waiting for someone to read the inbox.
+   */
+  phone?: string | null;
+  /**
    * Legacy free-form role column from migration 001. Never read
    * by the app since 017_account_sharing.sql introduced the typed
    * `account_role` enum. Flagged for removal in a later cleanup
@@ -75,6 +83,11 @@ export interface AccountMember {
   avatar_url: string | null;
   role: AccountRole;
   joined_at: string;
+  /**
+   * The member's personal WhatsApp number — where the leads land.
+   * Admin+ only (the API hides it from agents and viewers).
+   */
+  phone?: string | null;
 }
 
 /**
@@ -321,7 +334,17 @@ export type MessageTemplateStatus =
   | 'PENDING_DELETION';
 
 export type TemplateButton =
-  | { type: 'QUICK_REPLY'; text: string }
+  | {
+      type: 'QUICK_REPLY';
+      text: string;
+      /**
+       * The id Meta echoes back when the button is tapped. Required by
+       * Meta when the template is created; the sender may override it
+       * per message (the lead alert uses that to tie a tap to one
+       * specific lead).
+       */
+      payload?: string;
+    }
   | { type: 'URL'; text: string; url: string; example?: string }
   | { type: 'PHONE_NUMBER'; text: string; phone_number: string }
   | { type: 'COPY_CODE'; text: string; example: string };
@@ -604,13 +627,19 @@ export interface AssignConversationStepConfig {
    */
   participant_ids?: string[];
   /**
-   * Optional greeting sent to the customer right after a round-robin
-   * assignment lands, so the agent can introduce themselves without
-   * typing. Supports `{{ agent.name }}` and `{{ agent.first_name }}`.
-   * Ignored in "specific" mode — that assignment always targets the
-   * same agent, so there is nothing to introduce.
+   * Optional greeting sent to the customer right after an assignment
+   * lands, so the agent can introduce themselves without typing.
+   * Supports `{{ agent.name }}` and `{{ agent.first_name }}`.
    */
   intro_message?: string;
+  /**
+   * Hand the conversation over even when it already has an owner.
+   *
+   * Used when a lead is passed on a second time because the previous
+   * teammate didn't take it. The rotation then picks somebody *else*
+   * (the current owner is excluded from the pool).
+   */
+  reassign_if_owned?: boolean;
 }
 
 export interface UpdateContactFieldStepConfig {

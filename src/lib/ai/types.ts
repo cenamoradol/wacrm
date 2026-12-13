@@ -34,6 +34,9 @@ export interface AiConfig {
    *  agent's `auth.users.id`, or null to leave it unassigned (drop into
    *  the shared queue). */
   handoffAgentId: string | null;
+  /** What the customer is told when the assistant hands off. Null =
+   *  send nothing (the handoff stays silent, as before). */
+  handoffMessage?: string | null;
   /** Optional OpenAI-compatible key for embeddings. When set, the
    *  knowledge base is embedded and semantic retrieval turns on; when
    *  null, retrieval falls back to lexical full-text search. */

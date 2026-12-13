@@ -1707,22 +1707,40 @@ function StepEditor({
                   })}
                 </p>
               </FieldBlock>
-              {/* Introduction message — sent to the customer as soon as
-                  the rotation hands the conversation to someone, so the
-                  new agent can greet them without typing. */}
-              <FieldBlock label={t('config.introMessageLabel')}>
-                <Textarea
-                  value={(cfg.intro_message as string) ?? ''}
-                  onChange={(e) => set({ intro_message: e.target.value })}
-                  placeholder={t('config.introMessagePlaceholder')}
-                  className="bg-muted text-foreground min-h-20"
-                />
-                <p className="text-muted-foreground mt-1 text-[11px]">
-                  {t('config.introMessageHint')}
-                </p>
+              {/* Hand the lead over again when the teammate who had it
+                  didn't take it. The rotation then picks somebody
+                  else — the current owner is left out of the pool. */}
+              <FieldBlock label={t('config.reassignLabel')}>
+                <label className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={!!cfg.reassign_if_owned}
+                    onChange={(e) =>
+                      set({ reassign_if_owned: e.target.checked })
+                    }
+                    className="accent-primary h-4 w-4"
+                  />
+                  <span className="text-muted-foreground text-[11px]">
+                    {t('config.reassignHint')}
+                  </span>
+                </label>
               </FieldBlock>
             </>
           )}
+          {/* Introduction message — sent to the customer as soon as
+              the assignment lands, so the new agent can greet them
+              without typing. */}
+          <FieldBlock label={t('config.introMessageLabel')}>
+            <Textarea
+              value={(cfg.intro_message as string) ?? ''}
+              onChange={(e) => set({ intro_message: e.target.value })}
+              placeholder={t('config.introMessagePlaceholder')}
+              className="bg-muted text-foreground min-h-20"
+            />
+            <p className="text-muted-foreground mt-1 text-[11px]">
+              {t('config.introMessageHint')}
+            </p>
+          </FieldBlock>
           {cfg.mode === 'specific' && (
             <FieldBlock label={t('config.agentLabel')}>
               <AgentSelect

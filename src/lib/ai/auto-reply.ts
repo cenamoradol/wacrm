@@ -8,7 +8,11 @@ import { buildHandoffSummary } from './handoff';
 import { logAiUsage } from './usage';
 import { latestUserMessage } from './query';
 import { engineSendText } from '@/lib/flows/meta-send';
+import { engineSendText as engineSendAgentText } from '@/lib/automations/meta-send';
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit';
+import { notifyAgentOfLead } from '@/lib/whatsapp/agent-alert';
+import { composeTemplate } from '@/lib/whatsapp/agent-alert';
+import type { SupabaseClient } from '@supabase/supabase-js';
 
 interface DispatchArgs {
   /** Tenancy key — drives config, contact, and whatsapp_config lookups. */
@@ -150,10 +154,42 @@ export async function dispatchInboundToAiReply(
       };
       // Only set the assignee when a target is configured AND the thread
       // isn't already owned — never stomp an existing human assignment.
-      if (config.handoffAgentId && !conv.assigned_agent_id) {
-        update.assigned_agent_id = config.handoffAgentId;
+      const assignedTo =
+        config.handoffAgentId && !conv.assigned_agent_id
+          ? config.handoffAgentId
+          : null;
+      if (assignedTo) {
+        update.assigned_agent_id = assignedTo;
       }
       await db.from('conversations').update(update).eq('id', conversationId);
+
+      // Tell the customer a human is on it. Silence reads as "nobody
+      // answered" — and the team answers from their personal phone, so
+      // the customer needs to know the case is being taken.
+      const contact = await loadContact(db, accountId, contactId);
+      await sendHandoffNotice({
+        db,
+        accountId,
+        configOwnerUserId,
+        conversationId,
+        contactId,
+        text: config.handoffMessage ?? null,
+        agentId: assignedTo,
+      });
+
+      // Hand the lead to the teammate on their personal WhatsApp so
+      // they actually find out about it.
+      if (assignedTo && contact?.phone) {
+        await notifyAgentOfLead({
+          db,
+          accountId,
+          agentId: assignedTo,
+          conversationId,
+          contactId,
+          customerName: contact.name,
+          customerPhone: contact.phone,
+        });
+      }
       return;
     }
 
@@ -189,5 +225,77 @@ export async function dispatchInboundToAiReply(
     });
   } catch (err) {
     console.error('[ai auto-reply] dispatch failed:', err);
+  }
+}
+
+/**
+ * Load the contact of a conversation — the alert and the handoff notice
+ * both need the customer's name and phone.
+ */
+async function loadContact(
+  db: SupabaseClient,
+  accountId: string,
+  contactId: string
+): Promise<{ id: string; name: string | null; phone: string } | null> {
+  const { data } = await db
+    .from('contacts')
+    .select('id, name, phone')
+    .eq('id', contactId)
+    .eq('account_id', accountId)
+    .maybeSingle();
+  if (!data?.phone) return null;
+  return {
+    id: data.id as string,
+    name: (data.name as string | null) ?? null,
+    phone: data.phone as string,
+  };
+}
+
+/**
+ * Tell the customer that a human took over.
+ *
+ * The team answers from their personal phone, so the customer needs
+ * to know the case is being handled — silence reads as "nobody
+ * answered". Attributed to the agent when there is one, so the
+ * inbox shows the notice coming from them.
+ *
+ * Never throws: a failed notice must not break the handoff.
+ */
+async function sendHandoffNotice(args: {
+  db: SupabaseClient;
+  accountId: string;
+  configOwnerUserId: string;
+  conversationId: string;
+  contactId: string;
+  text: string | null;
+  agentId: string | null;
+}): Promise<void> {
+  const template = args.text?.trim();
+  if (!template) return;
+  try {
+    let agentName = '';
+    if (args.agentId) {
+      const { data } = await args.db
+        .from('profiles')
+        .select('full_name')
+        .eq('user_id', args.agentId)
+        .maybeSingle();
+      agentName = data?.full_name ?? '';
+    }
+    const text = composeTemplate(template, {
+      agent_name: agentName,
+      agent_first_name: agentName.trim().split(/\s+/)[0] ?? '',
+    });
+    if (!text) return;
+    await engineSendAgentText({
+      accountId: args.accountId,
+      userId: args.configOwnerUserId,
+      conversationId: args.conversationId,
+      contactId: args.contactId,
+      text,
+      senderId: args.agentId ?? undefined,
+    });
+  } catch (err) {
+    console.error('[ai auto-reply] handoff notice failed:', err);
   }
 }

@@ -39,6 +39,8 @@ export const ACTIVITY_WINDOW_DAYS = 30;
 export interface AutoAssignCandidate {
   user_id: string;
   full_name: string | null;
+  /** The member's personal WhatsApp number, when they set one up. */
+  phone?: string | null;
   /** Open conversations currently assigned to this member. */
   openLoad: number;
   /**
@@ -93,6 +95,22 @@ export interface AutoAssignOptions {
    * who can reply participates. An empty array = nobody participates.
    */
   participantIds?: string[];
+  /**
+   * Members who must NOT receive this conversation.
+   *
+   * Used when a lead is handed over again after the previous agent
+   * didn't take it — the point is to reach a *different* teammate.
+   */
+  excludeUserIds?: string[];
+  /**
+   * Only consider members who have a personal WhatsApp number on
+   * their profile.
+   *
+   * When the account notifies leads over WhatsApp, a teammate
+   * without a number would never know about the conversation, so
+   * handing it to them means the lead silently rots.
+   */
+  requirePhone?: boolean;
   /** Client to run the queries on — defaults to the service-role one. */
   db?: SupabaseClient;
 }
@@ -128,7 +146,7 @@ export async function loadAutoAssignCandidates(
   const [membersRes, presenceRes, convsRes] = await Promise.all([
     db
       .from('profiles')
-      .select('user_id, full_name, account_role')
+      .select('user_id, full_name, account_role, phone')
       .eq('account_id', accountId),
     db
       .from('member_presence')
@@ -181,12 +199,21 @@ export async function loadAutoAssignCandidates(
     user_id: string;
     full_name: string | null;
     account_role: string | null;
+    phone: string | null;
   }>) {
     if (!canReceiveConversations(m.account_role)) continue;
+    // Excluded members never receive the conversation — used to
+    // reach a *different* teammate when a lead is handed over again.
+    if (opts.excludeUserIds?.includes(m.user_id)) continue;
+    const phone = m.phone?.trim() || null;
+    // A teammate without a personal number can't be reached over
+    // WhatsApp, so the lead would sit with nobody.
+    if (opts.requirePhone && !phone) continue;
     const pres = presenceByUser.get(m.user_id);
     candidates.push({
       user_id: m.user_id,
       full_name: m.full_name,
+      phone,
       openLoad: openLoad.get(m.user_id) ?? 0,
       lastActivityAt: lastActivityAt.get(m.user_id) ?? 0,
       presence: derivePresence(pres?.status, pres?.last_seen_at, now),

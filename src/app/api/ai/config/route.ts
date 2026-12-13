@@ -34,7 +34,7 @@ export async function GET() {
       // `api_key` is selected only to derive `has_key` — it is stripped
       // out below and never returned to the client.
       .select(
-        'provider, model, system_prompt, is_active, auto_reply_enabled, auto_reply_max_per_conversation, handoff_agent_id, api_key, embeddings_api_key'
+        'provider, model, system_prompt, is_active, auto_reply_enabled, auto_reply_max_per_conversation, handoff_agent_id, handoff_message, api_key, embeddings_api_key'
       )
       .eq('account_id', accountId)
       .maybeSingle();
@@ -124,8 +124,15 @@ export async function POST(request: Request) {
       handoffAgentId = rawHandoff;
     }
 
-    const rawKey = typeof body.api_key === 'string' ? body.api_key.trim() : '';
+    // What the customer is told when the assistant hands off. Empty =
+    // send nothing (the handoff stays silent). Absent → unchanged.
+    const rawHandoffMessage =
+      typeof body.handoff_message === 'string'
+        ? body.handoff_message.trim()
+        : '';
+    const handoffMessageProvided = 'handoff_message' in body;
 
+    const rawKey = typeof body.api_key === 'string' ? body.api_key.trim() : '';
     // Embeddings key (optional, for semantic KB search): a non-empty
     // string sets/replaces it; an explicit null clears it; absent leaves
     // it unchanged. The form only sends it when the admin edits it.
@@ -221,6 +228,8 @@ export async function POST(request: Request) {
     // Only touch the handoff target when the form actually sent the field,
     // so a partial save (e.g. flipping a toggle) doesn't wipe it.
     if (handoffProvided) shared.handoff_agent_id = handoffAgentId;
+    if (handoffMessageProvided)
+      shared.handoff_message = rawHandoffMessage || null;
     if (rawEmbeddingsKey) {
       shared.embeddings_api_key = encrypt(rawEmbeddingsKey);
     } else if (clearEmbeddingsKey) {

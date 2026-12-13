@@ -32,6 +32,8 @@ interface MetaButtonPayload {
   url?: string;
   phone_number?: string;
   example?: string[];
+  /** Quick replies only — the id Meta echoes back on a tap. */
+  payload?: string;
 }
 
 function buildHeaderComponent(payload: TemplatePayload): MetaComponent | null {
@@ -89,8 +91,11 @@ function buildFooterComponent(payload: TemplatePayload): MetaComponent | null {
 
 function buildButtonPayload(b: TemplateButton): MetaButtonPayload {
   switch (b.type) {
-    case 'QUICK_REPLY':
-      return { type: 'QUICK_REPLY', text: b.text };
+    case 'QUICK_REPLY': {
+      const payload: MetaButtonPayload = { type: 'QUICK_REPLY', text: b.text };
+      if (b.payload) payload.payload = b.payload;
+      return payload;
+    }
     case 'URL': {
       const payload: MetaButtonPayload = {
         type: 'URL',

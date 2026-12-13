@@ -40,6 +40,11 @@ clone or fork it to run your own CRM.
   Add a **knowledge base** (FAQs, policies, product docs) and it
   answers from your own content — hybrid retrieval (Postgres full-text,
   or semantic pgvector when an embeddings key is set).
+- **Lead alerts on the agent's own WhatsApp** — an assigned lead
+  travels to your teammate's personal phone (customer name + number +
+  a one-tap "write to the customer" button), and their reply tells the
+  CRM the lead was picked up. Nobody has to watch the inbox; a lead
+  nobody answers is escalated automatically.
 - **Real-time dashboard** — response times, daily volume, pipeline
   value, cross-module activity feed.
 - **Team accounts** — invite teammates by link, role-based access

@@ -28,7 +28,7 @@ import type { PostgrestError } from '@supabase/supabase-js';
 
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { isAccountRole } from '@/lib/auth/roles';
-import { MemberError, updateMemberLogin } from '@/lib/auth/members';
+import { MemberError, updateMemberLogin, updateMemberPhone } from '@/lib/auth/members';
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -71,16 +71,24 @@ export async function PATCH(
       role?: unknown;
       email?: unknown;
       password?: unknown;
+      phone?: unknown;
     } | null;
 
     const wantsRole = body?.role !== undefined;
     const email = typeof body?.email === 'string' ? body.email : undefined;
     const password =
       typeof body?.password === 'string' ? body.password : undefined;
+    // The teammate's personal WhatsApp number — where the leads land.
+    const phone = typeof body?.phone === 'string' ? body.phone : undefined;
 
-    if (!wantsRole && email === undefined && password === undefined) {
+    if (
+      !wantsRole &&
+      email === undefined &&
+      password === undefined &&
+      phone === undefined
+    ) {
       return NextResponse.json(
-        { error: "Provide 'role', 'email' or 'password'" },
+        { error: "Provide 'role', 'email', 'password' or 'phone'" },
         { status: 400 }
       );
     }
@@ -133,6 +141,29 @@ export async function PATCH(
         console.error('[members route] credential update error:', err);
         return NextResponse.json(
           { error: 'Failed to update the login details' },
+          { status: 500 }
+        );
+      }
+    }
+
+    if (phone !== undefined) {
+      try {
+        await updateMemberPhone({
+          supabase: ctx.supabase,
+          accountId: ctx.accountId,
+          userId,
+          phone,
+        });
+      } catch (err) {
+        if (err instanceof MemberError) {
+          return NextResponse.json(
+            { error: err.message, code: err.code },
+            { status: err.status }
+          );
+        }
+        console.error('[members route] phone update error:', err);
+        return NextResponse.json(
+          { error: 'Failed to save the phone number' },
           { status: 500 }
         );
       }

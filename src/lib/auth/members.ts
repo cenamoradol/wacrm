@@ -30,6 +30,7 @@ import {
 } from '@supabase/supabase-js';
 
 import { isValidEmail, passwordError } from './credentials';
+import { isValidE164, normalizePhone } from '@/lib/whatsapp/phone-utils';
 import type { AccountRole } from './roles';
 
 /** How many auth users one admin-API page holds. */
@@ -435,6 +436,67 @@ export interface UpdateMemberLoginArgs {
  * takeover path. The owner manages their own credentials through
  * their profile settings / password reset.
  */
+export interface UpdateMemberPhoneArgs {
+  /** Caller's RLS-scoped client — used for the membership check. */
+  supabase: SupabaseClient;
+  accountId: string;
+  userId: string;
+  /** The member's personal WhatsApp number. Empty string clears it. */
+  phone: string;
+}
+
+/**
+ * Set (or clear) a member's personal WhatsApp number.
+ *
+ * The number is where the leads land: the team answers customers from
+ * their own phone, not from the CRM inbox, so the platform sends the
+ * lead there instead of waiting for someone to read the inbox. The
+ * admin can load it for a teammate who never logs in.
+ *
+ * The write goes through the service role on purpose — the
+ * `profiles_update` RLS policy is self-service only, so a session
+ * client could not touch another member's row.
+ */
+export async function updateMemberPhone(
+  args: UpdateMemberPhoneArgs
+): Promise<void> {
+  const raw = args.phone.trim();
+  const digits = normalizePhone(raw);
+  if (raw && !isValidE164(digits)) {
+    throw new MemberError(
+      'A valid phone number in international format is required (e.g. +504 8953-3833)',
+      { code: 'invalid_phone' }
+    );
+  }
+  const normalized = digits ? `+${digits}` : null;
+
+  // Membership check. The query is already scoped to the caller's
+  // account by the `profiles_select` RLS policy, so a caller can't
+  // reach a user outside their team.
+  const { data: target } = await args.supabase
+    .from('profiles')
+    .select('user_id')
+    .eq('user_id', args.userId)
+    .eq('account_id', args.accountId)
+    .maybeSingle();
+  if (!target) {
+    throw new MemberError('Member not found', {
+      status: 404,
+      code: 'not_found',
+    });
+  }
+
+  const { error } = await adminClient()
+    .from('profiles')
+    .update({ phone: normalized })
+    .eq('user_id', args.userId);
+  if (error) {
+    throw new MemberError('Could not save the phone number', {
+      status: 500,
+    });
+  }
+}
+
 export async function updateMemberLogin(
   args: UpdateMemberLoginArgs
 ): Promise<void> {

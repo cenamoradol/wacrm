@@ -58,6 +58,28 @@ export function validateTemplateName(name: string): void {
 }
 
 /**
+ * Whether a URL points straight at WhatsApp.
+ *
+ * Meta refuses those links in template buttons ("Direct links to
+ * WhatsApp aren't allowed for buttons"), so the validator catches it
+ * at save time with a fixable message.
+ */
+export function isWhatsappLink(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return (
+      host === 'wa.me' ||
+      host.endsWith('.wa.me') ||
+      host === 'api.whatsapp.com' ||
+      host === 'chat.whatsapp.com' ||
+      host === 'web.whatsapp.com'
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Extract sorted, deduplicated {{N}} indices from a string. Returns
  * `[1, 2, 4]` for `"Hi {{1}} {{2}}, item {{4}}"`.
  */
@@ -69,6 +91,17 @@ export function extractVariableIndices(text: string): number[] {
     if (Number.isFinite(n) && n >= 1) set.add(n);
   }
   return [...set].sort((a, b) => a - b);
+}
+
+/**
+ * Count the distinct `{{N}}` variables of a template body.
+ *
+ * The lead-alert template is expected to have exactly one: the whole
+ * alert text lives in the account settings, so it can be edited
+ * without asking Meta to approve a new template.
+ */
+export function countBodyVars(bodyText: string): number {
+  return extractVariableIndices(bodyText).length;
 }
 
 /**
@@ -96,6 +129,17 @@ export function validateBody(bodyText: string): number[] {
   }
   const indices = extractVariableIndices(bodyText);
   assertContiguous(indices, 'Body');
+  // Meta rejects a template whose variable sits at the very start or
+  // the very end ("Leading or Trailing Params Not Allowed").
+  if (indices.length > 0) {
+    const startsWithVar = /^\s*\{\{\d+\}\}/.test(bodyText);
+    const endsWithVar = /\{\{\d+\}\}\s*$/.test(bodyText);
+    if (startsWithVar || endsWithVar) {
+      throw new Error(
+        'A variable cannot be the first or the last thing in the body — Meta rejects it. Add a word before or after it.'
+      );
+    }
+  }
   return indices;
 }
 
@@ -232,6 +276,20 @@ export function validateButtons(buttons: TemplateButton[] | undefined): void {
       );
     }
     switch (b.type) {
+      case 'QUICK_REPLY': {
+        // The payload (the id echoed back on a tap) is OPTIONAL.
+        // Meta requires it on some WhatsApp Business Accounts and
+        // rejects it outright on others ("WhatsApp Business Account
+        // cannot use quick reply payloads", subcode 2388416) — so
+        // the template has to be creatable either way. When it is
+        // absent, the tap is recognised by its label instead.
+        if (b.payload && b.payload.length > 256) {
+          throw new Error(
+            `QUICK_REPLY button #${i + 1} payload exceeds 256 chars.`
+          );
+        }
+        break;
+      }
       case 'URL': {
         if (!b.url?.trim()) {
           throw new Error(`URL button #${i + 1} is missing url.`);
@@ -240,6 +298,15 @@ export function validateButtons(buttons: TemplateButton[] | undefined): void {
           new URL(b.url);
         } catch {
           throw new Error(`URL button #${i + 1} has an invalid url.`);
+        }
+        // Meta refuses direct WhatsApp links in template buttons
+        // ("Direct links to WhatsApp aren't allowed for buttons").
+        // Catch it here so the admin gets a fixable message instead
+        // of an opaque rejection from Meta hours later.
+        if (isWhatsappLink(b.url)) {
+          throw new Error(
+            `URL button #${i + 1} points to WhatsApp, which Meta does not allow in template buttons. Put the customer's number in the message body instead — WhatsApp turns it into a chat link on its own.`
+          );
         }
         const urlVars = extractVariableIndices(b.url);
         if (urlVars.length > 1) {

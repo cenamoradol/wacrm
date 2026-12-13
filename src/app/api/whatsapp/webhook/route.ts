@@ -10,6 +10,18 @@ import { dispatchInboundToFlows } from '@/lib/flows/engine';
 import { dispatchInboundToAiReply } from '@/lib/ai/auto-reply';
 import { dispatchWebhookEvent } from '@/lib/webhooks/deliver';
 import {
+  findTeamMemberByPhone,
+  parseLeadPayload,
+  resolveLeadReply,
+  closeLead,
+  markLeadExpired,
+  notifyAgentOfLead,
+  loadAlert,
+  type LeadAlert,
+  type LeadResolution,
+} from '@/lib/whatsapp/agent-alert';
+import { pickAutoAssignAgent } from '@/lib/automations/auto-assign';
+import {
   handleTemplateWebhookChange,
   isTemplateWebhookField,
 } from '@/lib/whatsapp/template-webhook';
@@ -601,6 +613,141 @@ async function handleReaction(
   }
 }
 
+/**
+ * A teammate answered a lead alert.
+ *
+ * The alert travels from the business number to the teammate's
+ * personal phone, so their answer lands back here — that is how the
+ * CRM learns a lead was picked up without the teammate ever opening
+ * the app. The reply is attributed to one alert (button payload →
+ * quoted message → oldest open lead) and then applied.
+ */
+async function handleTeammateReply(args: {
+  accountId: string;
+  agentId: string;
+  message: WhatsAppMessage;
+  accessToken: string;
+}): Promise<void> {
+  const db = supabaseAdmin();
+  try {
+    const { contentText, interactiveReplyId } = await parseMessageContent(
+      args.message,
+      args.accessToken
+    );
+    const text = contentText ?? args.message.text?.body ?? '';
+    const resolution = await resolveLeadReply({
+      db,
+      accountId: args.accountId,
+      agentId: args.agentId,
+      replyId: interactiveReplyId,
+      quotedMessageId: args.message.context?.id ?? null,
+      text,
+    });
+    if (!resolution) {
+      console.log(
+        '[webhook] teammate reply not attributed to a lead:',
+        text.slice(0, 80)
+      );
+      return;
+    }
+    await applyLeadResolution(db, resolution, text);
+  } catch (err) {
+    console.error('[webhook] teammate reply failed:', err);
+  }
+}
+
+/**
+ * The customer tapped one of the lead-check buttons.
+ */
+async function handleLeadTap(args: {
+  accountId: string;
+  conversationId: string;
+  alertId: string;
+  action: 'ack' | 'decline' | 'customer_ack' | 'customer_reassign';
+}): Promise<void> {
+  const db = supabaseAdmin();
+  try {
+    const alert = await loadAlert(db, args.accountId, args.alertId);
+    if (!alert) return;
+    // Already handled — a second tap must not re-open or re-assign.
+    if (alert.status !== 'sent' && alert.status !== 'asked') return;
+    await applyLeadResolution(
+      db,
+      { alertId: alert.id, action: args.action, alert },
+      'button'
+    );
+  } catch (err) {
+    console.error('[webhook] lead tap failed:', err);
+  }
+}
+
+/**
+ * Apply what a lead reply means.
+ *
+ * "They took it" / "I was helped" → close the lead, the thread stops
+ * looking like an open case. "They can't" / "it didn't help" → hand
+ * the lead to somebody else and let them know.
+ */
+async function applyLeadResolution(
+  db: ReturnType<typeof supabaseAdmin>,
+  resolution: LeadResolution,
+  reply: string | null
+): Promise<void> {
+  const { alert, action } = resolution;
+  if (action === 'ack' || action === 'customer_ack') {
+    await closeLead(db, alert, reply);
+    return;
+  }
+  await markLeadExpired(db, alert.id, reply);
+  await reassignLead(db, alert);
+}
+
+/**
+ * Hand a lead nobody took to a different teammate.
+ *
+ * The teammate who had it is excluded from the pool, and the new one
+ * gets the same WhatsApp alert — so the customer is not left waiting
+ * on someone who never saw the lead.
+ */
+async function reassignLead(
+  db: ReturnType<typeof supabaseAdmin>,
+  alert: LeadAlert
+): Promise<void> {
+  const { data: account } = await db
+    .from('accounts')
+    .select('agent_alert_template')
+    .eq('id', alert.account_id)
+    .maybeSingle();
+  const picked = await pickAutoAssignAgent(alert.account_id, {
+    excludeUserIds: [alert.agent_id],
+    requirePhone: !!account?.agent_alert_template,
+  });
+  if (!picked) {
+    console.warn(
+      `[agent-alert] no other teammate available for alert ${alert.id}`
+    );
+    return;
+  }
+  if (alert.conversation_id) {
+    await db
+      .from('conversations')
+      .update({
+        assigned_agent_id: picked.user_id,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', alert.conversation_id);
+  }
+  await notifyAgentOfLead({
+    db,
+    accountId: alert.account_id,
+    agentId: picked.user_id,
+    conversationId: alert.conversation_id,
+    contactId: alert.contact_id,
+    customerName: alert.customer_name,
+    customerPhone: alert.customer_phone,
+  });
+}
+
 async function processMessage(
   message: WhatsAppMessage,
   contact: { profile: { name: string }; wa_id: string },
@@ -616,6 +763,24 @@ async function processMessage(
 ) {
   const senderPhone = normalizePhone(message.from);
   const contactName = contact.profile.name;
+
+  // A teammate replying to a lead alert is not a customer. Recognise
+  // them before anything else: their answer must not create a contact,
+  // a conversation, or make the assistant talk to them.
+  const teammate = await findTeamMemberByPhone(
+    supabaseAdmin(),
+    accountId,
+    senderPhone
+  );
+  if (teammate) {
+    await handleTeammateReply({
+      accountId,
+      agentId: teammate.user_id,
+      message,
+      accessToken,
+    });
+    return;
+  }
 
   // Find or create contact
   const contactOutcome = await findOrCreateContact(
@@ -661,8 +826,13 @@ async function processMessage(
   }
 
   // Parse message content based on type
-  const { contentText, mediaUrl, mediaType, interactiveReplyId } =
-    await parseMessageContent(message, accessToken);
+  const {
+    contentText,
+    mediaUrl,
+    mediaType,
+    interactiveReplyId,
+    isInteractive,
+  } = await parseMessageContent(message, accessToken);
 
   // Resolve swipe-reply context if present. A missing parent is fine —
   // we just store NULL and the UI renders the message without a quote.
@@ -767,6 +937,26 @@ async function processMessage(
   // so the broadcast's `replied_count` advances (via the aggregate
   // trigger installed in migration 003).
   await flagBroadcastReplyIfAny(accountId, contactRecord.id);
+
+  // ============================================================
+  // Lead check tap.
+  //
+  // The customer answering "yes, I was helped" / "no, give me
+  // somebody else" on the check message the escalation cron sent.
+  // Handled here and nowhere else: these buttons belong to the lead
+  // flow, so the automation chain and the assistant must stay out of
+  // it (the assistant answering "no, reassign me" would be absurd).
+  // ============================================================
+  const leadTap = parseLeadPayload(interactiveReplyId);
+  if (leadTap) {
+    await handleLeadTap({
+      accountId,
+      conversationId: conversation.id,
+      alertId: leadTap.alertId,
+      action: leadTap.action,
+    });
+    return;
+  }
 
   // ============================================================
   // Flow runner dispatch.
@@ -888,7 +1078,9 @@ async function processMessage(
   // redundant AI-generated answer).
   if (
     !flowConsumed &&
-    !interactiveReplyId &&
+    // A button tap is never a message to answer — even without an id
+    // (a quick reply without a payload still arrives as a tap).
+    !isInteractive &&
     inboundText.trim() &&
     automationMessagesSent === 0
   ) {
@@ -935,6 +1127,16 @@ async function parseMessageContent(
    * tap with the right affordance. Null for everything else.
    */
   interactiveReplyId: string | null;
+  /**
+   * True when the message was a button / list tap, whether or not Meta
+   * gave us an id for it.
+   *
+   * A quick reply created without a payload comes back with a title
+   * but no id — the tap still has to be treated as a tap (never
+   * answered by the assistant) and its label still has to reach the
+   * inbox and the automation chain.
+   */
+  isInteractive: boolean;
 }> {
   // getMediaUrl signature is (mediaId, accessToken) — earlier code had
   // the args swapped, so every verification hit an invalid Meta URL and
@@ -960,6 +1162,7 @@ async function parseMessageContent(
     mediaUrl: null,
     mediaType: null,
     interactiveReplyId: null,
+    isInteractive: false,
   };
 
   switch (message.type) {
@@ -1054,9 +1257,16 @@ async function parseMessageContent(
           ...empty,
           contentText: reply.title || reply.id,
           interactiveReplyId: reply.id,
+          isInteractive: true,
         };
       }
-      return { ...empty, contentText: '[Interactive reply]' };
+      // No id (a quick reply without a payload) — the label is all we
+      // get, but it still identifies what was tapped.
+      return {
+        ...empty,
+        contentText: reply?.title || '[Interactive reply]',
+        isInteractive: true,
+      };
     }
 
     default:

@@ -91,6 +91,8 @@ interface Member {
   avatar_url: string | null;
   role: AccountRole;
   joined_at: string;
+  /** Personal WhatsApp number — where the leads land. Admin+ only. */
+  phone?: string | null;
 }
 
 interface Invitation {
@@ -454,6 +456,17 @@ export function MembersTab() {
                           {member.email}
                         </p>
                       )}
+                      {/* Where the leads land. A member without a
+                          number is skipped by the rotation — the admin
+                          needs to see that before wondering where a
+                          lead went. */}
+                      <p className="text-muted-foreground truncate text-xs">
+                        {member.phone
+                          ? member.phone
+                          : t('noWhatsapp', {
+                              defaultValue: 'No WhatsApp number',
+                            })}
+                      </p>
                     </div>
                   </div>
 

@@ -30,6 +30,7 @@ import {
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { SettingsPanelHead } from './settings-panel-head';
 import { InboxAutoArchiveSettings } from './inbox-auto-archive';
+import { AgentAlertSettings } from './agent-alert-settings';
 import {
   Accordion,
   AccordionItem,
@@ -896,6 +897,11 @@ export function WhatsAppConfig() {
       {/* Inbox lifecycle: auto-archive conversations that go quiet. */}
       <div className="mt-6">
         <InboxAutoArchiveSettings />
+      </div>
+
+      {/* Lead alerts: hand a lead to a teammate on their own phone. */}
+      <div className="mt-6">
+        <AgentAlertSettings />
       </div>
     </section>
   );

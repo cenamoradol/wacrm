@@ -394,6 +394,7 @@ export function TemplateManager() {
     url?: string;
     phone_number?: string;
     example?: string;
+    payload?: string;
   };
   function updateButton(index: number, patch: ButtonPatch) {
     setForm((prev) => {
@@ -407,6 +408,7 @@ export function TemplateManager() {
           next[index] = {
             ...current,
             ...(patch.text !== undefined && { text: patch.text }),
+            ...(patch.payload !== undefined && { payload: patch.payload }),
           };
           break;
         case 'URL':
@@ -1034,6 +1036,16 @@ export function TemplateManager() {
                           <X className="size-3.5" />
                         </Button>
                       </div>
+                      {btn.type === 'QUICK_REPLY' && (
+                        <Input
+                          placeholder={t('payloadPlaceholder')}
+                          value={btn.payload ?? ''}
+                          onChange={(e) =>
+                            updateButton(i, { payload: e.target.value })
+                          }
+                          className="bg-muted border-border text-foreground placeholder:text-muted-foreground h-8 text-xs"
+                        />
+                      )}
                       {btn.type === 'URL' && (
                         <div className="space-y-1 pl-1">
                           <Input

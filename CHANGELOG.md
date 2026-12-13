@@ -34,8 +34,53 @@ exactly as before — push is opt-in per device, opt-out is one click in
 > Also apply `supabase/migrations/067_auto_archive_inactivity.sql` (adds the
 > per-account auto-archive settings, the `conversation_message_summary` RPC
 > the sweep reads, and the `auto_archived_at` marker).
+> Also apply `supabase/migrations/068_agent_lead_alerts.sql` (adds
+> `profiles.phone`, the per-account lead-alert settings, the
+> `agent_alerts` table and the `automation_pending_executions.assigned_conversation_ids`
+> column).
 
 ### Added
+
+- **Lead alerts on the agent's own WhatsApp.** A lead assigned to a
+  teammate now travels to their **personal phone**: the platform sends
+  them an approved template with the customer's name and number, plus a
+  one-tap **"write to the customer"** button — because the sales team
+  answers from their own phone, not from the CRM inbox, and a lead that
+  sits unread in the inbox is a lead that rots. Teammates fill in their
+  number in **Settings → Your profile**; admins pick the template and
+  edit the wording in **Settings → WhatsApp → Lead alerts**. The
+  assignment can come from an **Assign conversation** automation step or
+  from the **AI assistant handing off**, and the assistant can now also
+  tell the customer *"{{agent_first_name}} is taking care of your case"*
+  instead of handing over in silence.
+
+- **The reply tells the CRM the lead was picked up.** The alert travels
+  from the business number, so a teammate answering it ("ok") lands
+  back on the business number — and the platform reads it as *"this lead
+  is taken"*: the thread is closed and the customer is never asked
+  again. A teammate answering *"I can't"* hands the lead to somebody
+  else instead, without bothering the customer. Nothing has to be done
+  inside the app.
+
+- **Nobody gets left waiting.** A lead nobody answers is escalated by
+  `GET /api/agent-alerts/cron` (same secret, same scheduler): first the
+  customer is asked *"were you helped?"* with a one-tap answer, and if
+  nobody answers that either the lead goes to another teammate. Every
+  lead keeps its own deadline, so several can be in flight at once.
+
+- **Template rules Meta enforces, now caught before submission.**
+  Three things that used to fail with an opaque Meta error hours later
+  are rejected at save time with an actionable message: a quick reply
+  **payload** is optional (some WhatsApp Business Accounts refuse them
+  outright — *"WhatsApp Business Account cannot use quick reply
+  payloads"*), a **URL button pointing at WhatsApp** is not allowed in
+  a template (*"Direct links to WhatsApp aren't allowed for buttons"* —
+  put the customer's number in the body instead, WhatsApp turns it into
+  a chat link on its own), and a **variable can't be the first or the
+  last word** of the body (*"Leading or Trailing Params Not Allowed"*).
+  A button tap that arrives without an id (a quick reply with no
+  payload) now keeps its label instead of showing up as
+  *"Interactive reply"*, and the assistant never answers a tap.
 
 - **Auto-archive inactive conversations.** **Settings → WhatsApp → Inactive
   chat auto-archive** closes a thread once it has been quiet for the number

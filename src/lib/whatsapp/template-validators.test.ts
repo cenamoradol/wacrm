@@ -57,7 +57,16 @@ describe('validateBody', () => {
     expect(() => validateBody('Hi {{1}} {{3}}')).toThrow(/contiguous/);
   });
   it('accepts contiguous variables', () => {
-    expect(validateBody('Hi {{1}} {{2}}')).toEqual([1, 2]);
+    expect(validateBody('Hi {{1}}, you have {{2}} waiting')).toEqual([1, 2]);
+  });
+  it('rejects a variable at the start or the end', () => {
+    // Meta: "Leading or Trailing Params Not Allowed".
+    expect(() => validateBody('{{1}} you have a customer')).toThrow(
+      /first or the last/
+    );
+    expect(() => validateBody('you have a customer {{1}}')).toThrow(
+      /first or the last/
+    );
   });
 });
 
@@ -166,11 +175,26 @@ describe('validateButtons', () => {
   it('accepts QUICK_REPLY then CTA in correct order', () => {
     expect(() =>
       validateButtons([
-        { type: 'QUICK_REPLY', text: 'A' },
-        { type: 'QUICK_REPLY', text: 'B' },
+        { type: 'QUICK_REPLY', text: 'A', payload: 'a' },
+        { type: 'QUICK_REPLY', text: 'B', payload: 'b' },
         { type: 'URL', text: 'C', url: 'https://x' },
       ])
     ).not.toThrow();
+  });
+  it('accepts a QUICK_REPLY without a payload', () => {
+    // Some WhatsApp Business Accounts refuse quick-reply payloads
+    // outright, so the template has to be creatable without one.
+    expect(() =>
+      validateButtons([{ type: 'QUICK_REPLY', text: 'Ya lo atendí' }])
+    ).not.toThrow();
+  });
+  it('rejects a URL button that points at WhatsApp', () => {
+    // Meta: "Direct links to WhatsApp aren't allowed for buttons."
+    expect(() =>
+      validateButtons([
+        { type: 'URL', text: 'Escribir', url: 'https://wa.me/{{1}}' },
+      ])
+    ).toThrow(/points to WhatsApp/);
   });
   it('rejects empty button text', () => {
     expect(() => validateButtons([{ type: 'QUICK_REPLY', text: '' }])).toThrow(
@@ -268,7 +292,7 @@ describe('validateTemplatePayload — integration', () => {
     expect(() =>
       validateTemplatePayload({
         ...baseValid,
-        body_text: 'Hi {{1}}',
+        body_text: 'Hi {{1}}, you have a customer waiting',
       })
     ).toThrow(/exactly 1 sample/);
   });
