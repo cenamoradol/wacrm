@@ -66,12 +66,14 @@ export function AgentAlertSettings() {
   const [saving, setSaving] = useState(false);
   const [template, setTemplate] = useState('');
   const [message, setMessage] = useState('');
+  const [thankyou, setThankyou] = useState('');
   const [timeout, setTimeoutMinutes] = useState('15');
   const [templates, setTemplates] = useState<TemplateRow[]>([]);
   const [teammates, setTeammates] = useState<Teammate[]>([]);
   const [loaded, setLoaded] = useState({
     template: '',
     message: '',
+    thankyou: '',
     timeout: '15',
   });
 
@@ -84,7 +86,7 @@ export function AgentAlertSettings() {
       const { data, error } = await supabase
         .from('accounts')
         .select(
-          'agent_alert_template, agent_alert_message, agent_alert_timeout_minutes'
+          'agent_alert_template, agent_alert_message, agent_alert_thankyou_message, agent_alert_timeout_minutes'
         )
         .eq('id', accountId)
         .maybeSingle();
@@ -96,13 +98,16 @@ export function AgentAlertSettings() {
       }
       const nextTemplate = data?.agent_alert_template ?? '';
       const nextMessage = data?.agent_alert_message ?? '';
+      const nextThankyou = data?.agent_alert_thankyou_message ?? '';
       const nextTimeout = String(data?.agent_alert_timeout_minutes ?? 15);
       setTemplate(nextTemplate);
       setMessage(nextMessage);
+      setThankyou(nextThankyou);
       setTimeoutMinutes(nextTimeout);
       setLoaded({
         template: nextTemplate,
         message: nextMessage,
+        thankyou: nextThankyou,
         timeout: nextTimeout,
       });
 
@@ -135,6 +140,7 @@ export function AgentAlertSettings() {
   const dirty =
     template !== loaded.template ||
     message.trim() !== loaded.message.trim() ||
+    thankyou.trim() !== loaded.thankyou.trim() ||
     minutesValue !== Number(loaded.timeout);
 
   const selected = templates.find((tpl) => tpl.name === template) ?? null;
@@ -154,13 +160,19 @@ export function AgentAlertSettings() {
       .update({
         agent_alert_template: template || null,
         agent_alert_message: message.trim(),
+        agent_alert_thankyou_message: thankyou.trim(),
         agent_alert_timeout_minutes: minutesValue,
       })
       .eq('id', accountId);
     if (error) {
       toast.error(t('saveFailed'));
     } else {
-      setLoaded({ template, message: message.trim(), timeout });
+      setLoaded({
+        template,
+        message: message.trim(),
+        thankyou: thankyou.trim(),
+        timeout,
+      });
       toast.success(t('saveSuccess'));
     }
     setSaving(false);
@@ -241,6 +253,19 @@ export function AgentAlertSettings() {
             disabled={disabled}
           />
           <p className="text-muted-foreground text-xs">{t('messageDesc')}</p>
+        </div>
+
+        <div className="space-y-2">
+          <Label htmlFor="agent-alert-thankyou">{t('thankyouLabel')}</Label>
+          <Textarea
+            id="agent-alert-thankyou"
+            value={thankyou}
+            onChange={(e) => setThankyou(e.target.value)}
+            placeholder={t('thankyouPlaceholder')}
+            rows={3}
+            disabled={disabled}
+          />
+          <p className="text-muted-foreground text-xs">{t('thankyouDesc')}</p>
         </div>
 
         <div className="flex items-center justify-between gap-4">

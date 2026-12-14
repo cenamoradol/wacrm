@@ -13,6 +13,7 @@ import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit';
 import { notifyAgentOfLead } from '@/lib/whatsapp/agent-alert';
 import { composeTemplate } from '@/lib/whatsapp/agent-alert';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import type { AiConfig, ChatMessage } from './types';
 
 interface DispatchArgs {
   /** Tenancy key — drives config, contact, and whatsapp_config lookups. */
@@ -79,12 +80,28 @@ export async function dispatchInboundToAiReply(
     if (convErr || !conv) return;
     if (conv.assigned_agent_id) return; // a human owns this thread
     if (conv.ai_autoreply_disabled) return; // handed off / turned off here
-    // Cheap early-out; the authoritative cap check is the atomic claim
-    // below (this read can race a concurrent inbound).
-    if (conv.ai_reply_count >= config.autoReplyMaxPerConversation) return;
 
     const messages = await buildConversationContext(db, conversationId);
     if (messages.length === 0) return;
+
+    // The bot has used up its replies on this thread. Going silent here
+    // is the worst outcome: the customer keeps writing and nobody is
+    // even told. Hand the conversation off to a human instead — same
+    // path as the model bailing out.
+    if (conv.ai_reply_count >= config.autoReplyMaxPerConversation) {
+      await performHandoff({
+        db,
+        accountId,
+        conversationId,
+        contactId,
+        configOwnerUserId,
+        config,
+        conv,
+        messages,
+        reason: 'reply cap reached',
+      });
+      return;
+    }
 
     // Account-wide throttle on the shared BYO key. The per-conversation
     // cap bounds one thread; this bounds a burst across many threads (a
@@ -138,58 +155,18 @@ export async function dispatchInboundToAiReply(
 
     if (handoff || !text) {
       // The model can't (or shouldn't) answer — stop auto-replying on
-      // this thread and hand it to a human. We (a) pause the bot here
-      // (sticky until re-enabled), (b) route the conversation to the
-      // configured handoff agent — null leaves it in the shared queue —
-      // and (c) leave a short internal note so whoever picks it up has
-      // context. Assigning fires the `on_conversation_assigned` trigger,
-      // which notifies the agent.
-      const summary = buildHandoffSummary({
-        messages,
-        replyCount: conv.ai_reply_count ?? 0,
-      });
-      const update: Record<string, unknown> = {
-        ai_autoreply_disabled: true,
-        ai_handoff_summary: summary,
-      };
-      // Only set the assignee when a target is configured AND the thread
-      // isn't already owned — never stomp an existing human assignment.
-      const assignedTo =
-        config.handoffAgentId && !conv.assigned_agent_id
-          ? config.handoffAgentId
-          : null;
-      if (assignedTo) {
-        update.assigned_agent_id = assignedTo;
-      }
-      await db.from('conversations').update(update).eq('id', conversationId);
-
-      // Tell the customer a human is on it. Silence reads as "nobody
-      // answered" — and the team answers from their personal phone, so
-      // the customer needs to know the case is being taken.
-      const contact = await loadContact(db, accountId, contactId);
-      await sendHandoffNotice({
+      // this thread and hand it to a human.
+      await performHandoff({
         db,
         accountId,
-        configOwnerUserId,
         conversationId,
         contactId,
-        text: config.handoffMessage ?? null,
-        agentId: assignedTo,
+        configOwnerUserId,
+        config,
+        conv,
+        messages,
+        reason: 'the assistant could not answer',
       });
-
-      // Hand the lead to the teammate on their personal WhatsApp so
-      // they actually find out about it.
-      if (assignedTo && contact?.phone) {
-        await notifyAgentOfLead({
-          db,
-          accountId,
-          agentId: assignedTo,
-          conversationId,
-          contactId,
-          customerName: contact.name,
-          customerPhone: contact.phone,
-        });
-      }
       return;
     }
 
@@ -226,6 +203,93 @@ export async function dispatchInboundToAiReply(
   } catch (err) {
     console.error('[ai auto-reply] dispatch failed:', err);
   }
+}
+
+/**
+ * Hand a conversation to a human.
+ *
+ * We (a) pause the bot here (sticky until re-enabled), (b) route the
+ * conversation to the configured handoff agent — null leaves it in the
+ * shared queue — and (c) leave a short internal note so whoever picks
+ * it up has context. Assigning fires the `on_conversation_assigned`
+ * trigger, which notifies the agent.
+ *
+ * The customer is told a human is on it, and the teammate gets the
+ * lead on their personal WhatsApp: the team answers from their own
+ * phone, so silence on the CRM means the customer waits forever.
+ */
+async function performHandoff(args: {
+  db: SupabaseClient;
+  accountId: string;
+  conversationId: string;
+  contactId: string;
+  configOwnerUserId: string;
+  config: AiConfig;
+  conv: { assigned_agent_id: string | null; ai_reply_count: number | null };
+  messages: ChatMessage[];
+  /** Why the bot gave up — recorded in the log, not the customer note. */
+  reason: string;
+}): Promise<void> {
+  const {
+    db,
+    accountId,
+    conversationId,
+    contactId,
+    configOwnerUserId,
+    config,
+    conv,
+    messages,
+  } = args;
+
+  const summary = buildHandoffSummary({
+    messages,
+    replyCount: conv.ai_reply_count ?? 0,
+  });
+  const update: Record<string, unknown> = {
+    ai_autoreply_disabled: true,
+    ai_handoff_summary: summary,
+  };
+  // Only set the assignee when a target is configured AND the thread
+  // isn't already owned — never stomp an existing human assignment.
+  const assignedTo =
+    config.handoffAgentId && !conv.assigned_agent_id
+      ? config.handoffAgentId
+      : null;
+  if (assignedTo) {
+    update.assigned_agent_id = assignedTo;
+  }
+  await db.from('conversations').update(update).eq('id', conversationId);
+
+  // Tell the customer a human is on it. Silence reads as "nobody
+  // answered" — and the team answers from their personal phone, so
+  // the customer needs to know the case is being taken.
+  const contact = await loadContact(db, accountId, contactId);
+  await sendHandoffNotice({
+    db,
+    accountId,
+    configOwnerUserId,
+    conversationId,
+    contactId,
+    text: config.handoffMessage ?? null,
+    agentId: assignedTo,
+  });
+
+  // Hand the lead to the teammate on their personal WhatsApp so
+  // they actually find out about it.
+  if (assignedTo && contact?.phone) {
+    await notifyAgentOfLead({
+      db,
+      accountId,
+      agentId: assignedTo,
+      conversationId,
+      contactId,
+      customerName: contact.name,
+      customerPhone: contact.phone,
+    });
+  }
+  console.log(
+    `[ai auto-reply] handoff (${args.reason}) conversation=${conversationId} agent=${assignedTo ?? 'queue'}`
+  );
 }
 
 /**

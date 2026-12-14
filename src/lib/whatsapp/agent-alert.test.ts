@@ -1,13 +1,31 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+const sent: Array<{ conversationId: string; text: string }> = [];
+vi.mock('@/lib/whatsapp/send-message', () => ({
+  sendMessageToConversation: async (
+    _db: unknown,
+    _accountId: string,
+    params: { conversationId: string; contentText: string }
+  ) => {
+    sent.push({
+      conversationId: params.conversationId,
+      text: params.contentText,
+    });
+    return { messageId: 'm1' };
+  },
+}));
+
 import {
   buildAlertButtonParams,
   buildLeadPayload,
   classifyAgentReply,
+  closeLead,
   composeAlertMessage,
+  extractLeadCode,
   parseLeadPayload,
   resolveLeadReply,
-  type LeadAlert,
 } from './agent-alert';
+import type { LeadAlert } from './agent-alert';
 import { countBodyVars } from './template-validators';
 
 // ------------------------------------------------------------
@@ -210,6 +228,103 @@ describe('buildAlertButtonParams', () => {
       '+5491100000000'
     );
     expect(params[0]).toBeUndefined();
+  });
+});
+
+describe('extractLeadCode', () => {
+  it('reads the code out of a reply', () => {
+    expect(extractLeadCode('ok H56')).toBe('H56');
+    expect(extractLeadCode('H56')).toBe('H56');
+    expect(extractLeadCode('ok h56')).toBe('H56');
+    expect(extractLeadCode('no puedo H56')).toBe('H56');
+  });
+
+  it('ignores ordinary words and partial tokens', () => {
+    // The code must stand alone — "MÁS" and "ok" are not codes.
+    expect(extractLeadCode('ok')).toBeNull();
+    expect(extractLeadCode('MÁS')).toBeNull();
+    expect(extractLeadCode('xH56')).toBeNull();
+    expect(extractLeadCode('H56x')).toBeNull();
+    expect(extractLeadCode(null)).toBeNull();
+  });
+});
+
+describe('closeLead', () => {
+  beforeEach(() => {
+    sent.length = 0;
+  });
+
+  it('closes the thread and thanks the customer', async () => {
+    const db = {
+      from: (table: string) => {
+        if (table === 'accounts') {
+          return {
+            select: () => ({
+              eq: () => ({
+                maybeSingle: async () => ({
+                  data: {
+                    agent_alert_thankyou_message:
+                      'Gracias {{agent_first_name}}!',
+                  },
+                }),
+              }),
+            }),
+          };
+        }
+        if (table === 'profiles') {
+          return {
+            select: () => ({
+              eq: () => ({
+                maybeSingle: async () => ({ data: { full_name: 'Saod Ruiz' } }),
+              }),
+            }),
+          };
+        }
+        // conversations + agent_alerts
+        return {
+          update: () => ({ eq: () => Promise.resolve({ error: null }) }),
+        };
+      },
+    } as never;
+
+    await closeLead(db, alert({ id: 'a1' }), 'ok');
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].conversationId).toBe('conv-1');
+    expect(sent[0].text).toBe('Gracias Saod!');
+  });
+
+  it('closes silently when the account has no thank-you message', async () => {
+    const db = {
+      from: (table: string) => {
+        if (table === 'accounts') {
+          return {
+            select: () => ({
+              eq: () => ({
+                maybeSingle: async () => ({
+                  data: { agent_alert_thankyou_message: null },
+                }),
+              }),
+            }),
+          };
+        }
+        if (table === 'profiles') {
+          return {
+            select: () => ({
+              eq: () => ({
+                maybeSingle: async () => ({ data: { full_name: 'Saod' } }),
+              }),
+            }),
+          };
+        }
+        return {
+          update: () => ({ eq: () => Promise.resolve({ error: null }) }),
+        };
+      },
+    } as never;
+
+    await closeLead(db, alert({ id: 'a1' }), 'ok');
+    expect(sent).toHaveLength(0);
   });
 });
 

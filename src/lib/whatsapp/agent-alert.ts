@@ -22,6 +22,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { supabaseAdmin } from '@/lib/ai/admin-client';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { sendTemplateMessage, sendTextMessage } from '@/lib/whatsapp/meta-api';
+import { sendMessageToConversation } from '@/lib/whatsapp/send-message';
 import { isValidE164, sanitizePhoneForMeta } from '@/lib/whatsapp/phone-utils';
 import {
   countBodyVars,
@@ -297,13 +298,18 @@ export async function notifyAgentOfLead(
     if (!config) return null;
 
     const customerPhone = sanitizePhoneForMeta(args.customerPhone);
+    // The display form keeps the "+": WhatsApp only turns a number into
+    // a tappable chat link when it is written the international way.
+    // Without it the teammate sees bare digits and has to write them
+    // down by hand.
+    const customerPhoneDisplay = customerPhone ? `+${customerPhone}` : '';
     // The short code lets a teammate juggling several leads name the
     // one they mean ("ok A7F").
     const code = makeAlertCode();
     const text = composeAlertMessage(account?.agent_alert_message ?? '', {
       agentName: agent.fullName,
       customerName: args.customerName ?? '',
-      customerPhone,
+      customerPhone: customerPhoneDisplay,
       alertCode: code,
     });
     if (!text) return null;
@@ -389,6 +395,69 @@ export async function notifyAgentOfLead(
     console.error('[agent-alert] notify failed:', err);
     return null;
   }
+}
+
+/**
+ * Pull the alert code out of a free-text reply.
+ *
+ * The code ("H56") is what tells the system WHICH lead a reply is
+ * about — and it is the only thing that survives a teammate replying
+ * from a different number. The token must stand alone, so ordinary
+ * words ("MÁS", "OK") don't look like codes.
+ */
+export function extractLeadCode(
+  text: string | null | undefined
+): string | null {
+  if (!text) return null;
+  const m = text
+    .toUpperCase()
+    .match(/(?:^|\s)([A-HJ-NP-Z2-9]{3})(?=\s|$|[.,!?;:])/);
+  return m ? m[1] : null;
+}
+
+/**
+ * Find the open alert a reply refers to, by its code.
+ *
+ * Deliberately independent of who sent it: a teammate replying from a
+ * second phone must still be understood, and the code is unguessable
+ * enough that a customer quoting it by accident is a non-event (the
+ * lookup only matches an alert that is still open).
+ */
+export async function findLeadByCode(
+  db: SupabaseClient,
+  accountId: string,
+  text: string | null | undefined
+): Promise<LeadAlert | null> {
+  const code = extractLeadCode(text);
+  if (!code) return null;
+  const { data } = await db
+    .from('agent_alerts')
+    .select('*')
+    .eq('account_id', accountId)
+    .eq('code', code)
+    .in('status', ['sent', 'asked'])
+    .order('created_at', { ascending: true })
+    .limit(1);
+  const alert = (data ?? [])[0] as LeadAlert | undefined;
+  return alert ?? null;
+}
+
+/**
+ * Attribute a reply that names a lead by its code.
+ *
+ * Used when the reply arrives from a number we don't know as a
+ * teammate: the code still says which lead it is about.
+ */
+export async function resolveLeadByCode(args: {
+  db: SupabaseClient;
+  accountId: string;
+  text: string | null | undefined;
+}): Promise<LeadResolution | null> {
+  const alert = await findLeadByCode(args.db, args.accountId, args.text);
+  if (!alert) return null;
+  const action = classifyAgentReply(args.text ?? '');
+  if (!action) return null;
+  return { alertId: alert.id, action, alert };
 }
 
 /**
@@ -530,8 +599,9 @@ export async function loadAlert(
 
 /**
  * Close a lead: the agent took it, or the customer confirmed they
- * were helped. The customer thread is closed so it stops looking
- * like an open case in the inbox.
+ * were helped. The customer thread is closed so it stops looking like
+ * an open case in the inbox — and the customer gets a closing message
+ * so the case doesn't just go silent on them.
  */
 export async function closeLead(
   db: SupabaseClient,
@@ -551,6 +621,55 @@ export async function closeLead(
       .from('conversations')
       .update({ status: 'closed', updated_at: new Date().toISOString() })
       .eq('id', alert.conversation_id);
+  }
+  await sendThankYou(db, alert);
+}
+
+/**
+ * Tell the customer their case is being taken care of.
+ *
+ * Without this the customer sees silence: the lead moved to a
+ * teammate's personal phone and the thread just stopped. Best-effort
+ * — a failed thank-you must never undo the close.
+ */
+async function sendThankYou(
+  db: SupabaseClient,
+  alert: LeadAlert
+): Promise<void> {
+  if (!alert.conversation_id) return;
+  try {
+    const { data: account } = await db
+      .from('accounts')
+      .select('agent_alert_thankyou_message')
+      .eq('id', alert.account_id)
+      .maybeSingle();
+    const template = (account?.agent_alert_thankyou_message ?? '').trim();
+    if (!template) return;
+
+    let agentName = '';
+    const { data: agent } = await db
+      .from('profiles')
+      .select('full_name')
+      .eq('user_id', alert.agent_id)
+      .maybeSingle();
+    agentName = agent?.full_name ?? '';
+
+    const text = composeTemplate(template, {
+      agent_name: agentName,
+      agent_first_name: agentName.trim().split(/\s+/)[0] ?? '',
+    });
+    if (!text) return;
+
+    await sendMessageToConversation(db, alert.account_id, {
+      conversationId: alert.conversation_id,
+      messageType: 'text',
+      contentText: text,
+      // A closing message is not a step of an active flow — it must
+      // not pause the run.
+      skipFlowPause: true,
+    });
+  } catch (err) {
+    console.error('[agent-alert] could not send the thank-you:', err);
   }
 }
 

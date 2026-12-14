@@ -13,6 +13,7 @@ import {
   findTeamMemberByPhone,
   parseLeadPayload,
   resolveLeadReply,
+  resolveLeadByCode,
   closeLead,
   markLeadExpired,
   notifyAgentOfLead,
@@ -779,6 +780,21 @@ async function processMessage(
       message,
       accessToken,
     });
+    return;
+  }
+
+  // A lead acknowledgement that names its alert code ("ok H56") is
+  // understood even when it comes from a number we don't know as a
+  // teammate — the teammate answered from a second phone. It must NOT
+  // fall through to the customer path: that would create a contact
+  // for the agent and let the assistant answer their own colleague.
+  const leadAck = await resolveLeadByCode({
+    db: supabaseAdmin(),
+    accountId,
+    text: message.type === 'text' ? (message.text?.body ?? '') : null,
+  });
+  if (leadAck) {
+    await applyLeadResolution(supabaseAdmin(), leadAck, message.text?.body ?? null);
     return;
   }
 

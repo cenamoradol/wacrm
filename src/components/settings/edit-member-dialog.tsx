@@ -55,6 +55,7 @@ export function EditMemberDialog({
   const [password, setPassword] = useState('');
   const [phone, setPhone] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const phoneDigits = phone.replace(/\D/g, '');
 
   // Seed the form from the member whenever the dialog opens.
   useEffect(() => {
@@ -186,6 +187,15 @@ export function EditMemberDialog({
               className="bg-muted border-border text-foreground placeholder:text-muted-foreground"
             />
             <p className="text-muted-foreground text-xs">{t('phoneHint')}</p>
+            {/* A number without its country code is a valid-looking
+                number that WhatsApp delivers to another country
+                entirely (+94692687 is Sri Lanka, not Honduras). The
+                lead would silently go nowhere. */}
+            {phoneDigits.length > 0 && phoneDigits.length < 9 && (
+              <p className="text-xs text-amber-600 dark:text-amber-400">
+                {t('phoneShortWarning')}
+              </p>
+            )}
           </div>
         </div>
 

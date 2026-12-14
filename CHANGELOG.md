@@ -41,18 +41,28 @@ exactly as before — push is opt-in per device, opt-out is one click in
 
 ### Added
 
+- **The assistant now hands off when it runs out of replies.** Reaching the
+  per-conversation auto-reply cap used to leave the thread silent — the
+  customer kept writing and nobody was even told. It now takes the same
+  path as the model giving up: the bot pauses on the thread, the
+  conversation goes to the handoff target, the customer is told a human
+  is on it, and the teammate gets the lead on their personal WhatsApp.
+  The customer-facing message is **AI Agents → Setup → Message on
+  hand-off** (empty = the hand-off stays silent, as before).
+
 - **Lead alerts on the agent's own WhatsApp.** A lead assigned to a
   teammate now travels to their **personal phone**: the platform sends
   them an approved template with the customer's name and number, plus a
   one-tap **"write to the customer"** button — because the sales team
   answers from their own phone, not from the CRM inbox, and a lead that
   sits unread in the inbox is a lead that rots. Teammates fill in their
-  number in **Settings → Your profile**; admins pick the template and
-  edit the wording in **Settings → WhatsApp → Lead alerts**. The
-  assignment can come from an **Assign conversation** automation step or
-  from the **AI assistant handing off**, and the assistant can now also
-  tell the customer *"{{agent_first_name}} is taking care of your case"*
-  instead of handing over in silence.
+  number in **Settings → Your profile** (or the admin does it from
+  **Team members**); admins pick the template and edit the wording in
+  **Settings → WhatsApp → Lead alerts**. The assignment can come from an
+  **Assign conversation** automation step or from the **AI assistant
+  handing off**, and the assistant can now also tell the customer
+  *"{{agent_first_name}} is taking care of your case"* instead of
+  handing over in silence.
 
 - **The reply tells the CRM the lead was picked up.** The alert travels
   from the business number, so a teammate answering it ("ok") lands
@@ -61,6 +71,24 @@ exactly as before — push is opt-in per device, opt-out is one click in
   again. A teammate answering *"I can't"* hands the lead to somebody
   else instead, without bothering the customer. Nothing has to be done
   inside the app.
+
+- **The customer's number is written the way WhatsApp links it.** The
+  alert shows `+50494692687`, not bare digits — without the `+` the
+  teammate has to copy the number by hand instead of tapping it to open
+  the chat.
+
+- **The customer hears something when the case closes.** When a teammate
+  takes the lead ("ok") — or the customer confirms they were helped —
+  the customer now gets a closing message instead of silence.
+  Editable in **Settings → WhatsApp → Lead alerts**; leave it empty to
+  close the case silently.
+
+- **Two leads at once, and the "ok" lands on the right one.** A teammate
+  juggling several leads can name the one they mean: the alert carries
+  a short code, so `ok H56` closes exactly that lead, and replying to
+  the alert message (quoting it) works too. A bare "ok" takes the
+  oldest lead still open — so use the code (or the button, once the
+  template is approved) when more than one is on the go.
 
 - **Nobody gets left waiting.** A lead nobody answers is escalated by
   `GET /api/agent-alerts/cron` (same secret, same scheduler): first the
