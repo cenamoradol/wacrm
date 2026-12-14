@@ -193,14 +193,12 @@ export function buildAlertButtonParams(
   let quickReplyIndex = 0;
   (buttons ?? []).forEach((button, i) => {
     if (button.type === 'QUICK_REPLY') {
-      // Only override the payload when the template HAS one: some
-      // WhatsApp Business Accounts don't allow quick-reply payloads at
-      // all, and sending one to them fails the whole message. Without
-      // a payload the tap is recognised by its label instead.
-      if (button.payload) {
-        // First quick reply acknowledges, second declines. The
-        // template is built that way by convention; the payload
-        // carries the alert id so the action is unambiguous.
+      // The quick replies carry the alert id in their payload, so a tap
+      // says WHICH lead it was about — even when the teammate answers
+      // from a number we don't know. Meta accepts overriding the
+      // payload at send time even on accounts that refuse it at
+      // creation time, so the override always goes out.
+      if (quickReplyIndex < 2) {
         const action: LeadAction = quickReplyIndex === 0 ? 'ack' : 'decline';
         out[i] = buildLeadPayload(alertId, action);
       }
@@ -458,6 +456,27 @@ export async function resolveLeadByCode(args: {
   const action = classifyAgentReply(args.text ?? '');
   if (!action) return null;
   return { alertId: alert.id, action, alert };
+}
+
+/**
+ * Attribute a tap on the alert's own buttons.
+ *
+ * The quick replies carry the alert id in their payload, so the tap
+ * says exactly which lead it was about — and it stays true even when
+ * the teammate taps from a number we don't know.
+ */
+export async function resolveLeadByPayload(args: {
+  db: SupabaseClient;
+  accountId: string;
+  payload: string | null | undefined;
+}): Promise<LeadResolution | null> {
+  const parsed = parseLeadPayload(args.payload);
+  if (!parsed) return null;
+  const alert = await loadAlert(args.db, args.accountId, parsed.alertId);
+  if (!alert) return null;
+  // Already handled — a second tap must not re-open or re-assign.
+  if (alert.status !== 'sent' && alert.status !== 'asked') return null;
+  return { alertId: alert.id, action: parsed.action, alert };
 }
 
 /**

@@ -468,6 +468,17 @@ export async function updateMemberPhone(
       { code: 'invalid_phone' }
     );
   }
+  // A number without its country code is a valid-looking number that
+  // WhatsApp delivers to ANOTHER country: "+94692687" is Sri Lanka,
+  // not Honduras. The lead — with the customer's name and number —
+  // would land with a stranger. Nine digits is below any real
+  // international number, so refuse it instead of sending it.
+  if (digits && digits.length < 10) {
+    throw new MemberError(
+      'That number is too short — include the country code (e.g. +504 9469-2687). Without it the lead is delivered to a different country.',
+      { code: 'invalid_phone' }
+    );
+  }
   const normalized = digits ? `+${digits}` : null;
 
   // Membership check. The query is already scoped to the caller's

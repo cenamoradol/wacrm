@@ -14,6 +14,7 @@ import {
   parseLeadPayload,
   resolveLeadReply,
   resolveLeadByCode,
+  resolveLeadByPayload,
   closeLead,
   markLeadExpired,
   notifyAgentOfLead,
@@ -794,7 +795,26 @@ async function processMessage(
     text: message.type === 'text' ? (message.text?.body ?? '') : null,
   });
   if (leadAck) {
-    await applyLeadResolution(supabaseAdmin(), leadAck, message.text?.body ?? null);
+    await applyLeadResolution(
+      supabaseAdmin(),
+      leadAck,
+      message.text?.body ?? null
+    );
+    return;
+  }
+
+  // Same idea for the alert's own buttons: their payload carries the
+  // alert id, so a tap says which lead it was about.
+  const tappedLead = await resolveLeadByPayload({
+    db: supabaseAdmin(),
+    accountId,
+    payload:
+      message.interactive?.button_reply?.id ??
+      message.interactive?.list_reply?.id ??
+      null,
+  });
+  if (tappedLead) {
+    await applyLeadResolution(supabaseAdmin(), tappedLead, 'button');
     return;
   }
 

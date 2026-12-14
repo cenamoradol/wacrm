@@ -90,6 +90,13 @@ exactly as before — push is opt-in per device, opt-out is one click in
   oldest lead still open — so use the code (or the button, once the
   template is approved) when more than one is on the go.
 
+- **A tap on the alert's button says which lead it was about.** The
+  quick replies of the alert template carry the lead's id in their
+  payload, so "Ya lo atendí" closes exactly that lead — even when the
+  teammate taps from a number the platform doesn't know (the second
+  phone). Meta accepts overriding that payload at send time even on
+  accounts that refuse it when the template is created.
+
 - **Nobody gets left waiting.** A lead nobody answers is escalated by
   `GET /api/agent-alerts/cron` (same secret, same scheduler): first the
   customer is asked *"were you helped?"* with a one-tap answer, and if

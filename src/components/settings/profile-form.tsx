@@ -121,6 +121,12 @@ export function ProfileForm() {
       toast.error(t('invalidPhone'));
       return;
     }
+    if (trimmedPhone.replace(/\D/g, '').length < 10) {
+      // Without the country code the lead is delivered to another
+      // country entirely — the number looks valid but goes nowhere.
+      toast.error(t('phoneShortWarning'));
+      return;
+    }
 
     setSaving(true);
     try {

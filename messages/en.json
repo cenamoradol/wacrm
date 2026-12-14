@@ -1462,7 +1462,7 @@
       "passwordHint": "Leave blank to keep the current password. If you set a new one, the old one stops working right away.",
       "phoneLabel": "Personal WhatsApp number",
       "phoneHint": "Where the leads land — the team answers customers from this number, not from the CRM inbox. Leave it empty if this member doesn't take leads.",
-      "phoneShortWarning": "This number looks too short — did you include the country code? A number without it goes to a different country entirely and the alerts land nowhere.",
+      "phoneShortWarning": "That number is too short — include the country code (e.g. +504 9469-2687). Without it the lead is delivered to a different country entirely.",
       "cancel": "Cancel",
       "saving": "Saving...",
       "saveBtn": "Save changes",

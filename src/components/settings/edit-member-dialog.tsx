@@ -191,7 +191,7 @@ export function EditMemberDialog({
                 number that WhatsApp delivers to another country
                 entirely (+94692687 is Sri Lanka, not Honduras). The
                 lead would silently go nowhere. */}
-            {phoneDigits.length > 0 && phoneDigits.length < 9 && (
+            {phoneDigits.length > 0 && phoneDigits.length < 10 && (
               <p className="text-xs text-amber-600 dark:text-amber-400">
                 {t('phoneShortWarning')}
               </p>

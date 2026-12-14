@@ -456,6 +456,17 @@ export async function sendTemplateMessage(
     body.context = { message_id: contextMessageId };
   }
 
+  if (process.env.WHATSAPP_DEBUG_PAYLOAD === '1') {
+    console.log(
+      '[meta] template payload:',
+      JSON.stringify({
+        to: body.to,
+        template: body.template,
+        components: body.components,
+      })
+    );
+  }
+
   const response = await fetch(url, {
     method: 'POST',
     headers: {

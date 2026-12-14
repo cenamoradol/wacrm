@@ -205,9 +205,10 @@ describe('buildAlertButtonParams', () => {
     expect(params[2]).toBe('+5491100000000');
   });
 
-  it('leaves the quick replies alone when the template has no payload', () => {
-    // Some WhatsApp Business Accounts refuse quick-reply payloads —
-    // sending one to them fails the whole message.
+  it('always ties the quick replies to the alert, even without a template payload', () => {
+    // Meta accepts overriding the payload at send time even on
+    // accounts that refuse it at creation time — and the override is
+    // what makes a tap say WHICH lead it was about.
     const params = buildAlertButtonParams(
       [
         { type: 'QUICK_REPLY', text: 'Ya lo atendí' },
@@ -216,8 +217,8 @@ describe('buildAlertButtonParams', () => {
       'alert-9',
       '+5491100000000'
     );
-    expect(params[0]).toBeUndefined();
-    expect(params[1]).toBeUndefined();
+    expect(params[0]).toBe('lead:alert-9:ack');
+    expect(params[1]).toBe('lead:alert-9:decline');
   });
 
   it('leaves a static URL button without a parameter', () => {
